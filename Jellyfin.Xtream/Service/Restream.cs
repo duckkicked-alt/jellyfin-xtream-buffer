@@ -42,6 +42,9 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
     // User-Agent used for streams when none is configured. Most providers accept VLC.
     private const string DefaultUserAgent = "VLC/3.0.20 LibVLC/3.0.20";
 
+    // Stop the restream when no player has asked for data for this long.
+    private const long IdleTimeoutMs = 15_000;
+
     private static readonly HttpStatusCode[] _redirects = [
         HttpStatusCode.Moved,
         HttpStatusCode.MovedPermanently,
@@ -93,6 +96,11 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
         MediaSource.EncoderPath = appHost.GetApiUrlForLocalAccess() + path;
         MediaSource.Protocol = MediaProtocol.Http;
     }
+
+    /// <summary>
+    /// Gets a value indicating whether this restream has stopped and must not be reused.
+    /// </summary>
+    public bool IsStopped => _buffer.IsCompleted;
 
     /// <inheritdoc />
     public int ConsumerCount { get; set; }
@@ -201,8 +209,37 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
     }
 
 #pragma warning disable CA1031 // Reconnect on any upstream error.
-    private async Task RunAsync(Stream first, CancellationToken token)
+    private async Task RunAsync(Stream first, CancellationToken closeToken)
     {
+        // Stop when nobody is watching any more, so abandoned channels do not keep (or fight over) provider connections.
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(closeToken);
+        CancellationToken token = idleCts.Token;
+        _ = Task.Run(
+            async () =>
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await Task.Delay(2000, token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+
+                    long idle = _buffer.MillisecondsSinceReaderActivity;
+                    bool neverRead = idle < 0 && _buffer.AgeMilliseconds > (_startDelaySeconds + 60) * 1000;
+                    if (neverRead || idle > IdleTimeoutMs)
+                    {
+                        _logger.LogInformation("No viewers left on channel {ChannelId}; stopping restream.", MediaSource.Id);
+                        await idleCts.CancelAsync().ConfigureAwait(false);
+                        return;
+                    }
+                }
+            },
+            CancellationToken.None);
+
         Stream? input = first;
         int failures = 0;
 

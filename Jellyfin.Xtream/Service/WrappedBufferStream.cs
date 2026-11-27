@@ -34,6 +34,7 @@ public class WrappedBufferStream : Stream
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private long _totalBytesWritten;
     private long _firstByteMs = -1;
+    private long _lastReaderActivityMs = -1;
     private volatile bool _completed;
 
     /// <summary>
@@ -96,6 +97,28 @@ public class WrappedBufferStream : Stream
 
     /// <inheritdoc />
     public override long Length => throw new NotSupportedException();
+
+    /// <summary>
+    /// Gets the milliseconds since a reader last asked for data, or -1 if no reader ever did.
+    /// </summary>
+    public long MillisecondsSinceReaderActivity
+    {
+        get
+        {
+            long last = Interlocked.Read(ref _lastReaderActivityMs);
+            return last < 0 ? -1 : _clock.ElapsedMilliseconds - last;
+        }
+    }
+
+    /// <summary>
+    /// Gets the milliseconds since this buffer was created.
+    /// </summary>
+    public long AgeMilliseconds => _clock.ElapsedMilliseconds;
+
+    /// <summary>
+    /// Records that a reader is still active.
+    /// </summary>
+    public void TouchReader() => Interlocked.Exchange(ref _lastReaderActivityMs, _clock.ElapsedMilliseconds);
 
     /// <summary>
     /// Marks the stream as finished, so blocked readers return end-of-stream.

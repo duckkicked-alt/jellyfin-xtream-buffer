@@ -155,6 +155,8 @@ public class WrappedBufferReadStream : Stream
             return 0;
         }
 
+        _sourceBuffer.TouchReader();
+
         if (!_started)
         {
             long since = _sourceBuffer.MillisecondsSinceFirstByte;
