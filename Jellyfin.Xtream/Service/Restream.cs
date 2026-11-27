@@ -51,9 +51,9 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _tokenSource;
     private readonly string _url;
+    private readonly double _startDelaySeconds;
 
     private Task? _copyTask;
-    private Stream? _inputStream;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="Restream"/> class.
@@ -68,7 +68,17 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
         _logger = logger;
         MediaSource = mediaSource;
 
-        _buffer = new WrappedBufferStream(16 * 1024 * 1024); // 16MiB
+        var config = Plugin.Instance.Configuration;
+        _startDelaySeconds = Math.Clamp(config.StartDelaySeconds, 0, 600);
+        int bufferSeconds = Math.Max(config.BufferSeconds, (int)_startDelaySeconds + 15);
+        long bytesPerSecond = Math.Clamp(config.BufferMaxBitrateMbps, 1, 100) * 125_000L;
+        long size = Math.Clamp(bufferSeconds * bytesPerSecond, 16L * 1024 * 1024, 1024L * 1024 * 1024);
+        _buffer = new WrappedBufferStream((int)size);
+        _logger.LogInformation(
+            "Restream buffer for channel {ChannelId}: {SizeMb} MB ring buffer, start delay {Delay} s.",
+            MediaSource.Id,
+            size / (1024 * 1024),
+            _startDelaySeconds);
         _tokenSource = new CancellationTokenSource();
 
         OriginalStreamId = MediaSource.Id;
@@ -102,42 +112,17 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
     /// <inheritdoc />
     public async Task Open(CancellationToken openCancellationToken)
     {
-        if (_inputStream != null)
+        if (_copyTask != null)
         {
             _logger.LogWarning("Restream for channel {ChannelId} is already open.", MediaSource.Id);
             return;
         }
 
-        string channelId = MediaSource.Id;
-        _logger.LogInformation("Starting restream for channel {ChannelId}.", channelId);
+        _logger.LogInformation("Starting restream for channel {ChannelId}.", MediaSource.Id);
 
-        // Response stream is disposed manually.
-        HttpResponseMessage response = await _httpClientFactory.CreateClient(NamedClient.Default)
-            .GetAsync(_url, HttpCompletionOption.ResponseHeadersRead, openCancellationToken)
-            .ConfigureAwait(true);
-        _logger.LogDebug("Stream for channel {ChannelId} using url {Url}", channelId, _url);
-
-        // Handle a manual redirect in the case of a HTTPS to HTTP downgrade.
-        if (_redirects.Contains(response.StatusCode))
-        {
-            _logger.LogDebug("Stream for channel {ChannelId} redirected to url {Url}", channelId, response.Headers.Location);
-            response = await _httpClientFactory.CreateClient(NamedClient.Default)
-                .GetAsync(response.Headers.Location, HttpCompletionOption.ResponseHeadersRead, openCancellationToken)
-                .ConfigureAwait(true);
-        }
-
-        _inputStream = await response.Content.ReadAsStreamAsync(CancellationToken.None).ConfigureAwait(false);
-        _copyTask = _inputStream.CopyToAsync(_buffer, _tokenSource.Token)
-            .ContinueWith(
-                (Task t) =>
-                {
-                    _logger.LogInformation("Restream for channel {ChannelId} finished with state {Status}", MediaSource.Id, t.Status);
-                    _inputStream.Close();
-                    _inputStream = null;
-                },
-                CancellationToken.None,
-                TaskContinuationOptions.None,
-                TaskScheduler.Default);
+        // The first connection must succeed, so errors reach the caller.
+        Stream first = await ConnectAsync(openCancellationToken).ConfigureAwait(false);
+        _copyTask = Task.Run(() => RunAsync(first, _tokenSource.Token), CancellationToken.None);
     }
 
     /// <inheritdoc />
@@ -155,15 +140,86 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
     /// <inheritdoc />
     public Stream GetStream()
     {
-        if (_inputStream == null)
+        if (_copyTask == null)
         {
             _logger.LogWarning("Restream for channel {ChannelId} was not opened.", MediaSource.Id);
             _ = Open(CancellationToken.None);
         }
 
         _logger.LogInformation("Opening restream {Count} for channel {ChannelId}.", ConsumerCount, MediaSource.Id);
-        return new WrappedBufferReadStream(_buffer);
+        return new WrappedBufferReadStream(_buffer, _startDelaySeconds);
     }
+
+    private async Task<Stream> ConnectAsync(CancellationToken cancellationToken)
+    {
+        string channelId = MediaSource.Id;
+
+        // Response stream is disposed manually.
+        HttpResponseMessage response = await _httpClientFactory.CreateClient(NamedClient.Default)
+            .GetAsync(_url, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        _logger.LogDebug("Stream for channel {ChannelId} using url {Url}", channelId, _url);
+
+        // Handle a manual redirect in the case of a HTTPS to HTTP downgrade.
+        if (_redirects.Contains(response.StatusCode))
+        {
+            _logger.LogDebug("Stream for channel {ChannelId} redirected to url {Url}", channelId, response.Headers.Location);
+            response = await _httpClientFactory.CreateClient(NamedClient.Default)
+                .GetAsync(response.Headers.Location, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+#pragma warning disable CA1031 // Reconnect on any upstream error.
+    private async Task RunAsync(Stream first, CancellationToken token)
+    {
+        Stream? input = first;
+        int failures = 0;
+
+        while (!token.IsCancellationRequested)
+        {
+            var started = DateTime.UtcNow;
+            try
+            {
+                input ??= await ConnectAsync(token).ConfigureAwait(false);
+                await input.CopyToAsync(_buffer, token).ConfigureAwait(false);
+                _logger.LogWarning("Upstream for channel {ChannelId} ended; reconnecting.", MediaSource.Id);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Upstream for channel {ChannelId} failed; reconnecting.", MediaSource.Id);
+            }
+            finally
+            {
+                if (input != null)
+                {
+                    await input.DisposeAsync().ConfigureAwait(false);
+                    input = null;
+                }
+            }
+
+            failures = (DateTime.UtcNow - started).TotalSeconds > 30 ? 1 : failures + 1;
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(failures, 5)), token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        _buffer.Complete();
+        _logger.LogInformation("Restream for channel {ChannelId} stopped.", MediaSource.Id);
+    }
+#pragma warning restore CA1031
 
     /// <summary>
     /// Disposes the fields.
@@ -173,7 +229,6 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
     {
         if (disposing)
         {
-            _inputStream?.Dispose();
             _buffer.Dispose();
             _tokenSource.Dispose();
         }

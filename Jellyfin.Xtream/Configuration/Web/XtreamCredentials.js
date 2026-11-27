@@ -14,6 +14,9 @@ export default function (view) {
       view.querySelector('#Username').value = config.Username;
       view.querySelector('#Password').value = config.Password;
       view.querySelector('#UserAgent').value = config.UserAgent;
+      view.querySelector('#StartDelaySeconds').value = config.StartDelaySeconds ?? 30;
+      view.querySelector('#BufferSeconds').value = config.BufferSeconds ?? 120;
+      view.querySelector('#BufferMaxBitrateMbps').value = config.BufferMaxBitrateMbps ?? 12;
       Dashboard.hideLoadingMsg();
     });
 
@@ -59,6 +62,9 @@ export default function (view) {
         config.Username = view.querySelector('#Username').value;
         config.Password = view.querySelector('#Password').value;
         config.UserAgent = view.querySelector('#UserAgent').value;
+        config.StartDelaySeconds = parseInt(view.querySelector('#StartDelaySeconds').value, 10) || 0;
+        config.BufferSeconds = parseInt(view.querySelector('#BufferSeconds').value, 10) || 120;
+        config.BufferMaxBitrateMbps = parseInt(view.querySelector('#BufferMaxBitrateMbps').value, 10) || 12;
         ApiClient.updatePluginConfiguration(pluginId, config).then((result) => {
           reloadStatus();
           Dashboard.processPluginConfigurationUpdateResult(result);

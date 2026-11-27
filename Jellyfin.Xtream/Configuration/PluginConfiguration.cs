@@ -45,6 +45,21 @@ public class PluginConfiguration : BasePluginConfiguration
     public string UserAgent { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets how many seconds behind live playback runs. This is the reserve that covers provider drop-outs.
+    /// </summary>
+    public int StartDelaySeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Gets or sets how many seconds of each channel are kept in memory.
+    /// </summary>
+    public int BufferSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// Gets or sets the highest expected channel bitrate in Mbit/s, used to size the buffer.
+    /// </summary>
+    public int BufferMaxBitrateMbps { get; set; } = 12;
+
+    /// <summary>
     /// Gets or sets a value indicating whether the Catch-up channel is visible.
     /// </summary>
     public bool IsCatchupVisible { get; set; }
