@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "5d774c35-8567-46d3-a950-9bb8227a0c5d",
+    "name": "Jellyfin Xtream",
+    "overview": "Xtream IPTV med buffer mod hak (buffer-udgave)",
+    "description": "Fork af Jellyfin.Xtream af Kevinjil med reserve/buffer, PCR-tempo og automatisk genforbindelse.",
+    "owner": "duckkicked-alt",
+    "category": "LiveTV",
+    "versions": [
+      {
+        "version": "0.8.1.100",
+        "changelog": "Buffer/reserve, PCR-baseret tempo, automatisk genforbindelse.",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/duckkicked-alt/jellyfin-xtream-buffer/releases/download/v0.8.1.100/jellyfin-xtream-buffer_0.8.1.100.zip",
+        "checksum": "680e0a41841f6a787cbe21edc0d110fd",
+        "timestamp": "2026-11-27T12:59:49Z"
+      }
+    ]
+  }
+]
