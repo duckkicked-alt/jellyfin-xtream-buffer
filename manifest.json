@@ -8,12 +8,12 @@
     "category": "LiveTV",
     "versions": [
       {
-        "version": "0.8.1.101",
+        "version": "0.8.1.102",
         "changelog": "Buffer/reserve, PCR-baseret tempo, automatisk genforbindelse.",
         "targetAbi": "10.11.0.0",
-        "sourceUrl": "https://github.com/duckkicked-alt/jellyfin-xtream-buffer/releases/download/v0.8.1.101/jellyfin-xtream-buffer_0.8.1.101.zip",
-        "checksum": "c38d84e7a4f89202e2051c215329b607",
-        "timestamp": "2026-11-27T13:22:50Z"
+        "sourceUrl": "https://github.com/duckkicked-alt/jellyfin-xtream-buffer/releases/download/v0.8.1.102/jellyfin-xtream-buffer_0.8.1.102.zip",
+        "checksum": "ef7a89dc74e8e860708b9b5f45c7a751",
+        "timestamp": "2026-11-27T13:43:53Z"
       }
     ]
   }
