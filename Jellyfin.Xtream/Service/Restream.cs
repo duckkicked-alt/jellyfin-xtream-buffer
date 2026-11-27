@@ -39,6 +39,9 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
     /// </summary>
     public const string TunerHost = "Xtream-Restream";
 
+    // User-Agent used for streams when none is configured. Most providers accept VLC.
+    private const string DefaultUserAgent = "VLC/3.0.20 LibVLC/3.0.20";
+
     private static readonly HttpStatusCode[] _redirects = [
         HttpStatusCode.Moved,
         HttpStatusCode.MovedPermanently,
@@ -155,22 +158,46 @@ public class Restream : ILiveStream, IDirectStreamProvider, IDisposable
         string channelId = MediaSource.Id;
 
         // Response stream is disposed manually.
-        HttpResponseMessage response = await _httpClientFactory.CreateClient(NamedClient.Default)
-            .GetAsync(_url, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        HttpResponseMessage response = await SendAsync(new Uri(_url), cancellationToken).ConfigureAwait(false);
         _logger.LogDebug("Stream for channel {ChannelId} using url {Url}", channelId, _url);
 
         // Handle a manual redirect in the case of a HTTPS to HTTP downgrade.
-        if (_redirects.Contains(response.StatusCode))
+        if (_redirects.Contains(response.StatusCode) && response.Headers.Location != null)
         {
-            _logger.LogDebug("Stream for channel {ChannelId} redirected to url {Url}", channelId, response.Headers.Location);
-            response = await _httpClientFactory.CreateClient(NamedClient.Default)
-                .GetAsync(response.Headers.Location, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
+            Uri location = response.Headers.Location.IsAbsoluteUri
+                ? response.Headers.Location
+                : new Uri(new Uri(_url), response.Headers.Location);
+            _logger.LogDebug("Stream for channel {ChannelId} redirected to url {Url}", channelId, location);
+            response.Dispose();
+            response = await SendAsync(location, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            _logger.LogError(
+                "Provider refused stream for channel {ChannelId}: HTTP {Status}. Try another User Agent in the plugin settings, check max connections, or the provider may block data-center IPs.",
+                channelId,
+                (int)response.StatusCode);
         }
 
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(Uri url, CancellationToken cancellationToken)
+    {
+        // Send the same User-Agent as configured for the plugin (many providers block "Jellyfin-Server").
+        string userAgent = Plugin.Instance.Configuration.UserAgent;
+        if (string.IsNullOrWhiteSpace(userAgent))
+        {
+            userAgent = DefaultUserAgent;
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
+        return await _httpClientFactory.CreateClient(NamedClient.Default)
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
     }
 
 #pragma warning disable CA1031 // Reconnect on any upstream error.
